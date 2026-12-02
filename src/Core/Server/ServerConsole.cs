@@ -371,6 +371,8 @@ namespace TerrariaModder.Core.Server
                 {
                     meta.SetValue(config, value);
                     Config.ConfigManager.Save(config);
+                    // Also send the new value to players already connected (before: only players who join later got it)
+                    if (!meta.RestartRequired) Net.NetSync.BroadcastConfigChange(modId, meta, config);
                     Console.WriteLine($"[Config] {modId}.{meta.Key} = {meta.GetValue(config)}");
                     _log?.Info($"[ServerConsole] /config {modId} {meta.Key} = {value}");
                 }
