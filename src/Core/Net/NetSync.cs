@@ -33,18 +33,23 @@ namespace TerrariaModder.Core.Net
     {
         private static ILogger _log;
 
-        // Reflected Terraria types (lazy-loaded once)
+        // Reflected Terraria types (lazy-loaded once).
+        // Reflection (not direct references) is needed: on a dedicated server these members must come from
+        // TerrariaServer.exe (assembly "TerrariaServer"), but Core is compiled against Terraria.exe.
         private static Type _netplay;
         private static FieldInfo _clientsField;
         private static FieldInfo _connectionField;
         private static Type _remoteClientType;
-        private static FieldInfo _clientSocketField;
-        private static FieldInfo _clientIsActiveField;
-        private static FieldInfo _connectionSocketField;
+        // RemoteClient.Socket / IsActive are public fields in Terraria 1.4.5.8 and public properties in 1.4.6.
+        // Stored as MemberInfo (PropertyInfo or FieldInfo) so NetSync works on both versions.
+        private static MemberInfo _clientSocketMember;
+        private static MemberInfo _clientIsActiveMember;
+        private static MemberInfo _connectionSocketMember;
         private static MethodInfo _asyncSendMethod;
         private static Type _socketSendCallbackType;
         private static MethodInfo _getRemoteAddressMethod; // ISocket.GetRemoteAddress() — explicit interface impl
         private static bool _reflected;
+        private static bool _reflectionOk; // true only when every member above was found
 
         /// <summary>Last change rejection reason (set on client when server rejects).</summary>
         public static string LastRejectionReason { get; private set; }
@@ -80,9 +85,9 @@ namespace TerrariaModder.Core.Net
                 var clients = (Array)_clientsField.GetValue(null);
                 if (clientIndex < 0 || clientIndex >= clients.Length) return;
                 object remoteClient = clients.GetValue(clientIndex);
-                bool isActive = (bool)_clientIsActiveField.GetValue(remoteClient);
+                bool isActive = (bool)GetMemberValue(_clientIsActiveMember, remoteClient);
                 if (!isActive) return;
-                object socket = _clientSocketField.GetValue(remoteClient);
+                object socket = GetMemberValue(_clientSocketMember, remoteClient);
                 if (socket == null) return;
 
                 byte[] packet = BuildPacket(subType, payload);
@@ -107,9 +112,9 @@ namespace TerrariaModder.Core.Net
                 {
                     if (i == ignoreClient) continue;
                     object remoteClient = clients.GetValue(i);
-                    bool isActive = (bool)_clientIsActiveField.GetValue(remoteClient);
+                    bool isActive = (bool)GetMemberValue(_clientIsActiveMember, remoteClient);
                     if (!isActive) continue;
-                    object socket = _clientSocketField.GetValue(remoteClient);
+                    object socket = GetMemberValue(_clientSocketMember, remoteClient);
                     if (socket == null) continue;
 
                     byte[] packet = BuildPacket(subType, payload);
@@ -131,7 +136,7 @@ namespace TerrariaModder.Core.Net
             try
             {
                 object connection = _connectionField.GetValue(null);
-                object socket = _connectionSocketField.GetValue(connection);
+                object socket = GetMemberValue(_connectionSocketMember, connection);
                 if (socket == null) { _log?.Warn($"[NetSync] SendToServer: socket is null (subType={subType})"); return; }
 
                 byte[] packet = BuildPacket(subType, payload);
@@ -889,10 +894,10 @@ namespace TerrariaModder.Core.Net
                 for (int i = 0; i < clients.Length; i++)
                 {
                     object client = clients.GetValue(i);
-                    bool active = (bool)_clientIsActiveField.GetValue(client);
+                    bool active = (bool)GetMemberValue(_clientIsActiveMember, client);
                     if (!active) continue;
                     if (!PermissionService.IsAdmin(i)) continue;
-                    object socket = _clientSocketField.GetValue(client);
+                    object socket = GetMemberValue(_clientSocketMember, client);
                     if (socket == null) continue;
                     SendViaSocket(socket, BuildPacket(PacketSubTypes.PlayerListUpdate, payload));
                 }
@@ -1000,9 +1005,9 @@ namespace TerrariaModder.Core.Net
                 for (int i = 0; i < clients.Length; i++)
                 {
                     object client = clients.GetValue(i);
-                    bool active = (bool)_clientIsActiveField.GetValue(client);
+                    bool active = (bool)GetMemberValue(_clientIsActiveMember, client);
                     if (!active) continue;
-                    object socket = _clientSocketField.GetValue(client);
+                    object socket = GetMemberValue(_clientSocketMember, client);
                     if (socket == null) continue;
                     SendViaSocket(socket, packet);
                 }
@@ -1178,7 +1183,7 @@ namespace TerrariaModder.Core.Net
                 var clients = (Array)_clientsField.GetValue(null);
                 if (whoAmI < 0 || whoAmI >= clients.Length) return "";
                 object remoteClient = clients.GetValue(whoAmI);
-                object socket = _clientSocketField.GetValue(remoteClient);
+                object socket = GetMemberValue(_clientSocketMember, remoteClient);
                 if (socket == null) return "";
 
                 // ISocket.GetRemoteAddress() is an explicit interface impl — use the method cached from ISocket type
@@ -1814,7 +1819,7 @@ namespace TerrariaModder.Core.Net
 
         private static bool EnsureReflection()
         {
-            if (_reflected) return _clientsField != null;
+            if (_reflected) return _reflectionOk;
             _reflected = true;
             try
             {
@@ -1832,9 +1837,9 @@ namespace TerrariaModder.Core.Net
 
                 _clientsField = _netplay?.GetField("Clients", BindingFlags.Public | BindingFlags.Static);
                 _connectionField = _netplay?.GetField("Connection", BindingFlags.Public | BindingFlags.Static);
-                _clientSocketField = _remoteClientType?.GetField("Socket", BindingFlags.Public | BindingFlags.Instance);
-                _clientIsActiveField = _remoteClientType?.GetField("IsActive", BindingFlags.Public | BindingFlags.Instance);
-                _connectionSocketField = remoteServerType?.GetField("Socket", BindingFlags.Public | BindingFlags.Instance);
+                _clientSocketMember = FindInstanceMember(_remoteClientType, "Socket");
+                _clientIsActiveMember = FindInstanceMember(_remoteClientType, "IsActive");
+                _connectionSocketMember = FindInstanceMember(remoteServerType, "Socket");
 
                 Type iSocketType = terraria.GetType("Terraria.Net.Sockets.ISocket");
                 _asyncSendMethod = iSocketType?.GetMethod("AsyncSend");
@@ -1842,12 +1847,16 @@ namespace TerrariaModder.Core.Net
                 _getRemoteAddressMethod = iSocketType?.GetMethod("GetRemoteAddress");
 
                 bool ok = _clientsField != null && _connectionField != null &&
-                          _clientSocketField != null && _clientIsActiveField != null &&
-                          _connectionSocketField != null && _asyncSendMethod != null;
+                          _clientSocketMember != null && _clientIsActiveMember != null &&
+                          _connectionSocketMember != null && _asyncSendMethod != null;
 
-                if (!ok) _log?.Warn("[NetSync] Reflection incomplete — some fields missing");
+                if (!ok) _log?.Warn("[NetSync] Reflection incomplete — missing:"
+                    + (_clientsField == null ? " Netplay.Clients" : "") + (_connectionField == null ? " Netplay.Connection" : "")
+                    + (_clientSocketMember == null ? " RemoteClient.Socket" : "") + (_clientIsActiveMember == null ? " RemoteClient.IsActive" : "")
+                    + (_connectionSocketMember == null ? " RemoteServer.Socket" : "") + (_asyncSendMethod == null ? " ISocket.AsyncSend" : ""));
                 else _log?.Debug("[NetSync] Reflection ready");
 
+                _reflectionOk = ok;
                 return ok;
             }
             catch (Exception ex)
@@ -1856,6 +1865,18 @@ namespace TerrariaModder.Core.Net
                 return false;
             }
         }
+
+        /// <summary>Public instance property (Terraria 1.4.6) or, if none, public instance field (1.4.5.8).</summary>
+        private static MemberInfo FindInstanceMember(Type type, string name)
+        {
+            if (type == null) return null;
+            PropertyInfo property = type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+            if (property != null && property.CanRead) return property;
+            return type.GetField(name, BindingFlags.Public | BindingFlags.Instance);
+        }
+
+        private static object GetMemberValue(MemberInfo member, object instance)
+            => member is PropertyInfo property ? property.GetValue(instance, null) : ((FieldInfo)member).GetValue(instance);
 
         private static void SendViaSocket(object socket, byte[] packet)
         {
