@@ -38,9 +38,9 @@ namespace TerrariaModder.Core.Net
         private static FieldInfo _clientsField;
         private static FieldInfo _connectionField;
         private static Type _remoteClientType;
-        private static FieldInfo _clientSocketField;
-        private static FieldInfo _clientIsActiveField;
-        private static FieldInfo _connectionSocketField;
+        private static PropertyInfo _clientSocketProperty;
+        private static PropertyInfo _clientIsActiveProperty;
+        private static FieldInfo _serverSocketField;
         private static MethodInfo _asyncSendMethod;
         private static Type _socketSendCallbackType;
         private static MethodInfo _getRemoteAddressMethod; // ISocket.GetRemoteAddress() — explicit interface impl
@@ -80,9 +80,9 @@ namespace TerrariaModder.Core.Net
                 var clients = (Array)_clientsField.GetValue(null);
                 if (clientIndex < 0 || clientIndex >= clients.Length) return;
                 object remoteClient = clients.GetValue(clientIndex);
-                bool isActive = (bool)_clientIsActiveField.GetValue(remoteClient);
+                bool isActive = (bool)_clientIsActiveProperty.GetValue(remoteClient);
                 if (!isActive) return;
-                object socket = _clientSocketField.GetValue(remoteClient);
+                object socket = _clientSocketProperty.GetValue(remoteClient);
                 if (socket == null) return;
 
                 byte[] packet = BuildPacket(subType, payload);
@@ -107,9 +107,9 @@ namespace TerrariaModder.Core.Net
                 {
                     if (i == ignoreClient) continue;
                     object remoteClient = clients.GetValue(i);
-                    bool isActive = (bool)_clientIsActiveField.GetValue(remoteClient);
+                    bool isActive = (bool)_clientIsActiveProperty.GetValue(remoteClient);
                     if (!isActive) continue;
-                    object socket = _clientSocketField.GetValue(remoteClient);
+                    object socket = _clientSocketProperty.GetValue(remoteClient);
                     if (socket == null) continue;
 
                     byte[] packet = BuildPacket(subType, payload);
@@ -131,7 +131,7 @@ namespace TerrariaModder.Core.Net
             try
             {
                 object connection = _connectionField.GetValue(null);
-                object socket = _connectionSocketField.GetValue(connection);
+                object socket = _serverSocketField.GetValue(connection);
                 if (socket == null) { _log?.Warn($"[NetSync] SendToServer: socket is null (subType={subType})"); return; }
 
                 byte[] packet = BuildPacket(subType, payload);
@@ -889,10 +889,10 @@ namespace TerrariaModder.Core.Net
                 for (int i = 0; i < clients.Length; i++)
                 {
                     object client = clients.GetValue(i);
-                    bool active = (bool)_clientIsActiveField.GetValue(client);
+                    bool active = (bool)_clientIsActiveProperty.GetValue(client);
                     if (!active) continue;
                     if (!PermissionService.IsAdmin(i)) continue;
-                    object socket = _clientSocketField.GetValue(client);
+                    object socket = _clientSocketProperty.GetValue(client);
                     if (socket == null) continue;
                     SendViaSocket(socket, BuildPacket(PacketSubTypes.PlayerListUpdate, payload));
                 }
@@ -1000,9 +1000,9 @@ namespace TerrariaModder.Core.Net
                 for (int i = 0; i < clients.Length; i++)
                 {
                     object client = clients.GetValue(i);
-                    bool active = (bool)_clientIsActiveField.GetValue(client);
+                    bool active = (bool)_clientIsActiveProperty.GetValue(client);
                     if (!active) continue;
-                    object socket = _clientSocketField.GetValue(client);
+                    object socket = _clientSocketProperty.GetValue(client);
                     if (socket == null) continue;
                     SendViaSocket(socket, packet);
                 }
@@ -1178,7 +1178,7 @@ namespace TerrariaModder.Core.Net
                 var clients = (Array)_clientsField.GetValue(null);
                 if (whoAmI < 0 || whoAmI >= clients.Length) return "";
                 object remoteClient = clients.GetValue(whoAmI);
-                object socket = _clientSocketField.GetValue(remoteClient);
+                object socket = _clientSocketProperty.GetValue(remoteClient);
                 if (socket == null) return "";
 
                 // ISocket.GetRemoteAddress() is an explicit interface impl — use the method cached from ISocket type
@@ -1832,9 +1832,9 @@ namespace TerrariaModder.Core.Net
 
                 _clientsField = _netplay?.GetField("Clients", BindingFlags.Public | BindingFlags.Static);
                 _connectionField = _netplay?.GetField("Connection", BindingFlags.Public | BindingFlags.Static);
-                _clientSocketField = _remoteClientType?.GetField("Socket", BindingFlags.Public | BindingFlags.Instance);
-                _clientIsActiveField = _remoteClientType?.GetField("IsActive", BindingFlags.Public | BindingFlags.Instance);
-                _connectionSocketField = remoteServerType?.GetField("Socket", BindingFlags.Public | BindingFlags.Instance);
+                _clientSocketProperty = _remoteClientType?.GetProperty("Socket", BindingFlags.Public | BindingFlags.Instance);
+                _clientIsActiveProperty = _remoteClientType?.GetProperty("IsActive", BindingFlags.Public | BindingFlags.Instance);
+                _serverSocketField = remoteServerType?.GetField("Socket", BindingFlags.Public | BindingFlags.Instance);
 
                 Type iSocketType = terraria.GetType("Terraria.Net.Sockets.ISocket");
                 _asyncSendMethod = iSocketType?.GetMethod("AsyncSend");
@@ -1842,8 +1842,8 @@ namespace TerrariaModder.Core.Net
                 _getRemoteAddressMethod = iSocketType?.GetMethod("GetRemoteAddress");
 
                 bool ok = _clientsField != null && _connectionField != null &&
-                          _clientSocketField != null && _clientIsActiveField != null &&
-                          _connectionSocketField != null && _asyncSendMethod != null;
+                          _clientSocketProperty != null && _clientIsActiveProperty != null &&
+                          _serverSocketField != null && _asyncSendMethod != null;
 
                 if (!ok) _log?.Warn("[NetSync] Reflection incomplete — some fields missing");
                 else _log?.Debug("[NetSync] Reflection ready");
