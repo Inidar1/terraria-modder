@@ -175,7 +175,7 @@ namespace TerrariaModder.Core
     /// </summary>
     public static class PluginLoader
     {
-        public const string FrameworkVersion = "0.4.3";
+        public const string FrameworkVersion = "0.4.4";
 
         // Static constructor — runs once, before any other PluginLoader code.
         // Installs global unhandled exception handler so Windows error dialogs
